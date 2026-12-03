@@ -19,7 +19,7 @@ The action runs on a Blacksmith runner and authenticates with the token Blacksmi
 
 - **Org-wide.** [code]smith and Proof sessions in every repository see it. Give a value meant for one repository its own name, such as `API_CODEARTIFACT_TOKEN`.
 - **Sensitive.** It is write-only: nobody can read it back in the dashboard or API.
-- **Created or replaced on each run, with no expiry.** Refresh it more often than the credential expires.
+- **Created or replaced on each run.** Refresh it more often than the credential expires. With `ttl`, a secret the run creates, or one an earlier `ttl` run created, is deleted that long after the run; a secret that already existed without one keeps no expiry.
 - **Managed by CI.** Blacksmith settings link it to the workflow that set it and block edits, since the next run would overwrite them. You can still delete it. [code]smith sessions see the workflow too, so they can rerun it when a value expires.
 
 Each call is all-or-nothing: if any secret is refused, none changes. New [code]smith turns and Proof runs pick up the latest values when they start.
@@ -46,8 +46,11 @@ Mask a value in the step that produces it, as above: GitHub logs action inputs b
 | Name                         | Description                                                                                   |
 | ---------------------------- | --------------------------------------------------------------------------------------------- |
 | `secrets` (input, required)  | 1 to 10 `NAME=value` lines. Names use letters, digits and underscores. Values up to 8KB each. |
+| `ttl` (input)                | Delete the secrets this long after the run, from `1m` to `24h`, e.g. `24h`. Alpha: off unless enabled for your organization. |
+| `skip-empty` (input)         | `true` skips a line whose value is empty, such as a GitHub secret this repository doesn't have, instead of failing. Default `false`. |
 | `created` (output)           | JSON array of the secret names this run created                                               |
 | `updated` (output)           | JSON array of the secret names whose value this run replaced                                  |
+| `skipped` (output)           | JSON array of the secret names `skip-empty` skipped                                           |
 
 Read outputs with `fromJSON`, e.g. `contains(fromJSON(steps.set.outputs.created), 'MY_TOKEN')`.
 
@@ -91,6 +94,34 @@ jobs:
 ```
 
 Pull requests that edit the workflow run it to check that minting works, then skip setting the secret, since the action refuses pull request events. After merging, run it once with **Run workflow** so the token exists before the first scheduled run. Your role's trust policy must allow the default branch, which scheduled runs use. Pull request runs also need it to allow `repo:<owner>/<repo>:pull_request`, but that lets any same-repository pull request run its own code with the role and obtain a CodeArtifact token before review. Only add it if everyone who can open such pull requests may hold that token, or point pull requests at a separate role with read-only access. Otherwise, drop the `pull_request` trigger.
+
+# Example: try it from a pull request
+
+A workflow on a branch runs on pushes to that branch without merging. This syncs GitHub secrets for a day so [code]smith and Proof can use them, and the pull request never needs to merge:
+
+```yaml
+# .github/workflows/blacksmith-secrets-trial.yml
+name: Try Blacksmith secrets
+
+on:
+  push:
+    branches: [blacksmith/try-secrets-sync]
+
+permissions: {}
+
+jobs:
+  sync:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    steps:
+      - uses: useblacksmith/set-secrets@v0.2
+        with:
+          ttl: 24h
+          skip-empty: true
+          secrets: |
+            STRIPE_SECRET_KEY=${{ secrets.STRIPE_SECRET_KEY }}
+```
+
+The trigger is `push`, not `pull_request`: pull request events can't set secrets. Only people who can push to the repository can push the branch, and the run uses the branch's copy of the workflow. Environment secrets reach the job only if it names the environment, and that environment's deployment branch rules may refuse the branch. Delete the branch when you're done, or every push to it syncs again.
 
 # Security
 
