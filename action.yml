@@ -8,6 +8,10 @@ inputs:
   secrets:
     description: "One NAME=value per line, up to 10. Values are single-line, up to 8KB each, and masked in the job log."
     required: true
+  ttl:
+    description: "Delete the secrets this long after the run sets them, as minutes or hours from 1m to 24h, e.g. 24h. Empty keeps them until replaced or deleted."
+    required: false
+    default: ""
 outputs:
   created:
     description: "JSON array of the secret names this run created"
@@ -22,6 +26,7 @@ runs:
       shell: bash
       env:
         SECRETS: ${{ inputs.secrets }}
+        TTL: ${{ inputs.ttl }}
       run: |
         set -euo pipefail
 
@@ -74,6 +79,19 @@ runs:
           echo "::error::secrets must list 1 to 10 NAME=value lines, got ${#names[@]}"
           exit 1
         fi
+        ttl_seconds=
+        if [ -n "$TTL" ]; then
+          if ! [[ "$TTL" =~ ^([1-9][0-9]*)([mh])$ ]]; then
+            echo "::error::ttl must be minutes or hours, e.g. 30m or 24h"
+            exit 1
+          fi
+          ttl_seconds=$((10#${BASH_REMATCH[1]} * 60))
+          [ "${BASH_REMATCH[2]}" = h ] && ttl_seconds=$((ttl_seconds * 60))
+          if [ "${#BASH_REMATCH[1]}" -gt 5 ] || [ "$ttl_seconds" -gt 86400 ]; then
+            echo "::error::ttl must be at most 24h"
+            exit 1
+          fi
+        fi
         # "unset" is the agent's placeholder when the control plane sent no token.
         token=${BLACKSMITH_MONITORING_TOKEN:-}
         if [ -z "$token" ] || [ "$token" = unset ]; then
@@ -96,9 +114,10 @@ runs:
         printf 'Authorization: Bearer %s\n' "$token" > "$tmp/headers"
         for i in "${!names[@]}"; do
           printf '%s\0%s\0' "${names[$i]}" "${values[$i]}"
-        done | jq -Rsc --arg workflow_ref "${GITHUB_WORKFLOW_REF:-}" \
+        done | jq -Rsc --arg workflow_ref "${GITHUB_WORKFLOW_REF:-}" --arg ttl_seconds "$ttl_seconds" \
           'split("\u0000")[:-1] as $f | {vars: [range(0; $f | length; 2) | {key: $f[.], value: $f[. + 1]}] | from_entries}
-            + (if $workflow_ref == "" then {} else {workflow_ref: $workflow_ref} end)' > "$tmp/body"
+            + (if $workflow_ref == "" then {} else {workflow_ref: $workflow_ref} end)
+            + (if $ttl_seconds == "" then {} else {ttl_seconds: ($ttl_seconds | tonumber)} end)' > "$tmp/body"
 
         status=$(curl -sS --retry 3 --retry-connrefused --max-time 30 \
           -o "$tmp/response" -w '%{http_code}' \
