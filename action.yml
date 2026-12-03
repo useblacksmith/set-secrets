@@ -12,6 +12,10 @@ inputs:
     description: "Delete the secrets this long after the run sets them, as minutes or hours from 1m to 24h, e.g. 24h. Empty keeps them until replaced or deleted."
     required: false
     default: ""
+  skip-empty:
+    description: "Skip a line whose value is empty, such as a GitHub secret this repository doesn't have, instead of failing. The run still fails when every value is empty."
+    required: false
+    default: "false"
 outputs:
   created:
     description: "JSON array of the secret names this run created"
@@ -19,6 +23,9 @@ outputs:
   updated:
     description: "JSON array of the secret names whose value this run replaced"
     value: ${{ steps.set.outputs.updated }}
+  skipped:
+    description: "JSON array of the secret names skipped for an empty value (skip-empty)"
+    value: ${{ steps.set.outputs.skipped }}
 runs:
   using: composite
   steps:
@@ -27,12 +34,19 @@ runs:
       env:
         SECRETS: ${{ inputs.secrets }}
         TTL: ${{ inputs.ttl }}
+        SKIP_EMPTY: ${{ inputs.skip-empty }}
       run: |
         set -euo pipefail
+
+        if [ "$SKIP_EMPTY" != true ] && [ "$SKIP_EMPTY" != false ]; then
+          echo "::error::skip-empty must be true or false"
+          exit 1
+        fi
 
         # Errors name the line number, never the line: it holds a secret.
         names=()
         values=()
+        skipped=()
         line_number=0
         while IFS= read -r line || [ -n "$line" ]; do
           line_number=$((line_number + 1))
@@ -61,22 +75,31 @@ runs:
             echo "::error::secrets line $line_number: the name is not a valid env var name (letters, digits and underscores, not starting with a digit)"
             exit 1
           fi
-          if [ -z "$value" ]; then
-            echo "::error::secrets line $line_number: $name has an empty value"
-            exit 1
-          fi
-          for seen in "${names[@]}"; do
+          for seen in "${names[@]}" "${skipped[@]}"; do
             if [ "$seen" = "$name" ]; then
               echo "::error::secrets line $line_number: $name is listed twice"
               exit 1
             fi
           done
+          if [ -z "$value" ]; then
+            if [ "$SKIP_EMPTY" = true ]; then
+              echo "::warning::secrets line $line_number: skipped $name, whose value is empty"
+              skipped+=("$name")
+              continue
+            fi
+            echo "::error::secrets line $line_number: $name has an empty value"
+            exit 1
+          fi
           names+=("$name")
           values+=("$value")
         done <<< "$SECRETS"
 
-        if [ "${#names[@]}" -eq 0 ] || [ "${#names[@]}" -gt 10 ]; then
-          echo "::error::secrets must list 1 to 10 NAME=value lines, got ${#names[@]}"
+        if [ "${#names[@]}" -eq 0 ] && [ "${#skipped[@]}" -gt 0 ]; then
+          echo "::error::every secret was empty: ${skipped[*]}"
+          exit 1
+        fi
+        if [ "${#names[@]}" -eq 0 ] || [ "$((${#names[@]} + ${#skipped[@]}))" -gt 10 ]; then
+          echo "::error::secrets must list 1 to 10 NAME=value lines, got $((${#names[@]} + ${#skipped[@]}))"
           exit 1
         fi
         ttl_seconds=
@@ -141,5 +164,6 @@ runs:
         fi
         echo "created=$created" >> "$GITHUB_OUTPUT"
         echo "updated=$updated" >> "$GITHUB_OUTPUT"
+        echo "skipped=$(jq -cn '$ARGS.positional' --args "${skipped[@]}")" >> "$GITHUB_OUTPUT"
         summary='if length == 0 then "none" else join(", ") end'
         echo "Set Blacksmith secrets: created $(jq -r "$summary" <<< "$created"), updated $(jq -r "$summary" <<< "$updated")"

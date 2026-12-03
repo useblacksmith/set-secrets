@@ -47,8 +47,10 @@ Mask a value in the step that produces it, as above: GitHub logs action inputs b
 | ---------------------------- | --------------------------------------------------------------------------------------------- |
 | `secrets` (input, required)  | 1 to 10 `NAME=value` lines. Names use letters, digits and underscores. Values up to 8KB each. |
 | `ttl` (input)                | Delete the secrets this long after the run, from `1m` to `24h`, e.g. `24h`. Alpha: off unless enabled for your organization. |
+| `skip-empty` (input)         | `true` skips a line whose value is empty, such as a GitHub secret this repository doesn't have, instead of failing. Default `false`. |
 | `created` (output)           | JSON array of the secret names this run created                                               |
 | `updated` (output)           | JSON array of the secret names whose value this run replaced                                  |
+| `skipped` (output)           | JSON array of the secret names `skip-empty` skipped                                           |
 
 Read outputs with `fromJSON`, e.g. `contains(fromJSON(steps.set.outputs.created), 'MY_TOKEN')`.
 
@@ -114,6 +116,7 @@ jobs:
       - uses: useblacksmith/set-secrets@v0.2
         with:
           ttl: 24h
+          skip-empty: true
           secrets: |
             STRIPE_SECRET_KEY=${{ secrets.STRIPE_SECRET_KEY }}
 ```
