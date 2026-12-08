@@ -15,7 +15,7 @@ A GitHub Action that sets Blacksmith secrets from a CI job. Hand Blacksmith shor
 
 # How it works
 
-The action runs on a Blacksmith runner and authenticates with the token Blacksmith gives every job, so your workflow needs no secrets or extra permissions. Each value becomes a **Team** secret that is:
+The action runs on a Blacksmith runner and authenticates with the token Blacksmith gives every job. No extra authentication secret or permission is needed. In the default `legacy` mode, each value becomes a **Team** secret that is:
 
 - **Org-wide.** [code]smith and Proof sessions in every repository see it. Give a value meant for one repository its own name, such as `API_CODEARTIFACT_TOKEN`.
 - **Sensitive.** It is write-only: nobody can read it back in the dashboard or API.
@@ -92,7 +92,26 @@ jobs:
 
 Pull requests that edit the workflow run it to check that minting works, then skip setting the secret, since the action refuses pull request events. After merging, run it once with **Run workflow** so the token exists before the first scheduled run. Your role's trust policy must allow the default branch, which scheduled runs use. Pull request runs also need it to allow `repo:<owner>/<repo>:pull_request`, but that lets any same-repository pull request run its own code with the role and obtain a CodeArtifact token before review. Only add it if everyone who can open such pull requests may hold that token, or point pull requests at a separate role with read-only access. Otherwise, drop the `pull_request` trigger.
 
-# Security
+# Proof secret sync
+
+`proof-secrets-v1` is for Blacksmith-generated workflows tied to an approved sync intent. It syncs repository-scoped Team secrets for Proof, not org-wide secrets. Use the full action commit SHA approved by Blacksmith, not a floating tag. The backend must verify the workflow and runner before accepting a receipt.
+
+```yaml
+- uses: useblacksmith/set-secrets@<approved-commit-sha>
+  with:
+    mode: proof-secrets-v1
+    intent-id: '<blacksmith-issued-intent-uuid>'
+    names: DEPLOY_TOKEN,STAGING_API_KEY
+  env:
+    PROOF_SYNC_SECRET_DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+    PROOF_SYNC_SECRET_STAGING_API_KEY: ${{ secrets.STAGING_API_KEY }}
+```
+
+Use the exact approved names (1 to 10), and pass values only through the prefixed environment variables, not the `secrets` input. The action preserves leading and trailing whitespace in nonblank values. The backend accepts single-line values up to 8 KiB each. An absent or blank value is reported as missing, and the action still sends a receipt if all names are missing.
+
+On success, `not_found` is a JSON array of missing names. The legacy `created` and `updated` outputs are not set in this mode. The action retries HTTP 503 with bounded backoff. It fails on other errors without showing the response body or falling back to the org-wide writer.
+
+# Legacy security
 
 - Only jobs triggered by your repository's own code, such as `push`, `schedule` and `workflow_dispatch`, can set secrets.
 - Jobs triggered by a pull request, its reviews or review comments can't, even when the branch is in the same repository, since that code may come from a fork or be unreviewed. The step fails, so a workflow that also runs on pull requests should skip it with `if: ${{ !startsWith(github.event_name, 'pull_request') }}`.
