@@ -107,9 +107,11 @@ Pull requests that edit the workflow run it to check that minting works, then sk
     PROOF_SYNC_SECRET_STAGING_API_KEY: ${{ secrets.STAGING_API_KEY }}
 ```
 
-Use the exact approved names (1 to 10), and pass values only through the prefixed environment variables, not the `secrets` input. The action preserves leading and trailing whitespace in nonblank values. The backend accepts single-line values up to 8 KiB each. An absent or blank value is reported as missing, and the action still sends a receipt if all names are missing.
+Use the exact approved names (1 to 10), and pass values only through the prefixed environment variables, not the `secrets` input. The action preserves nonblank values as supplied, including leading and trailing whitespace and line breaks. The backend accepts multiline values up to 8,192 bytes each. An absent or blank value is reported as missing, and the action still sends a receipt if all names are missing.
 
-On success, `not_found` is a JSON array of missing names. The legacy `created` and `updated` outputs are not set in this mode. The action retries HTTP 503 with bounded backoff. It fails on other errors without showing the response body or falling back to the org-wide writer.
+On success, the step summary and log list `not_found` names (absent or blank) and `unusable` names (submitted values the backend skipped, for example because they exceed 8,192 bytes). The backend can still save the other values. A missing or malformed `unusable` list is treated as empty. The `not_found` step output remains a JSON array of missing names. The legacy `created` and `updated` outputs are not set in this mode.
+
+The action retries HTTP 503 with bounded backoff. It fails on other errors without showing the response body or falling back to the org-wide writer.
 
 # Legacy security
 

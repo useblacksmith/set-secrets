@@ -63,7 +63,7 @@ done | jq -Rsc --arg intent_id "$PROOF_SYNC_INTENT_ID" '
 
 # The verification endpoint asks for 10 seconds on a 503. Retry only that status.
 for delay in 10 20 40 0; do
-  if ! status=$(curl -q -s --max-time 30 -o /dev/null -w '%{http_code}' \
+  if ! status=$(curl -q -s --max-time 30 -o "$tmp/response" -w '%{http_code}' \
     -X PUT -H @"$tmp/headers" -H 'Content-Type: application/json' -H 'Accept: application/json' \
     --data-binary @"$tmp/body" "${backend%/}/api/codesmith/runner/proof-secrets/v1"); then
     echo '::error::Could not deliver Proof secret receipt'
@@ -78,5 +78,15 @@ for delay in 10 20 40 0; do
 done
 
 not_found=$(jq -c '.not_found' "$tmp/body")
+# Only report names actually submitted in values, never arbitrary response strings.
+unusable=$(jq -ces --slurpfile request "$tmp/body" '
+  if length == 1 and (.[0] | type == "object") then
+    .[0].unusable | select(type == "array")
+    | select(all(.[]; type == "string" and (. as $name | $request[0].values | has($name))))
+  else empty end' "$tmp/response" 2>/dev/null) || unusable='[]'
 printf 'not_found=%s\n' "$not_found" >> "$GITHUB_OUTPUT"
-printf 'Proof secret receipt accepted. Not found: %s\n' "$not_found"
+report=$(printf 'Not found (absent or blank): %s\nUnusable (rejected by the backend): %s' "$not_found" "$unusable")
+printf 'Proof secret receipt accepted.\n%s\n' "$report"
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+  printf '### Proof secret sync\n\n%s\n' "$report" >> "$GITHUB_STEP_SUMMARY"
+fi

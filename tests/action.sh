@@ -17,6 +17,8 @@ export TEST_DIR
 TEST_DIR=$(mktemp -d)
 trap 'rm -rf "$TEST_DIR"' EXIT
 export GITHUB_OUTPUT="$TEST_DIR/output"
+export GITHUB_STEP_SUMMARY="$TEST_DIR/summary"
+export PROOF_RESPONSE='{}'
 sed -n '/run: |/,$p' action.yml | tail -n +2 | sed 's/^        //' > "$TEST_DIR/action.sh"
 
 # Intercept the HTTP and clock boundaries. Exercise both modes through the action's actual Bash step.
@@ -40,7 +42,11 @@ curl() {
   printf '%s\n' "$url" >> "$TEST_DIR/requests"
   cp "$body" "$TEST_DIR/body"
   if [[ "$status" == 200 ]]; then
-    printf '%s' '{"created":["ALPHA"],"updated":["BETA"]}' > "$response"
+    if [[ "$url" == */proof-secrets/v1 ]]; then
+      printf '%s' "$PROOF_RESPONSE" > "$response"
+    else
+      printf '%s' '{"created":["ALPHA"],"updated":["BETA"]}' > "$response"
+    fi
   else
     printf '%s' '{"message":"never-display-this-body"}' > "$response"
   fi
@@ -53,6 +59,7 @@ run_action() {
   local expected_exit=$1 code=0
   shift
   : > "$GITHUB_OUTPUT"
+  : > "$GITHUB_STEP_SUMMARY"
   : > "$TEST_DIR/requests"
   : > "$TEST_DIR/delays"
   printf '%s\n' "$@" > "$TEST_DIR/statuses"
@@ -103,6 +110,36 @@ export PROOF_SYNC_SECRET_ALPHA=$' \t\v\r\n' PROOF_SYNC_SECRET_BETA='proof-beta'
 run_action 0 200
 receipt '{"BETA":"proof-beta"}' '["ALPHA"]'
 
+report_contains() {
+  grep -Fxq "$1" "$GITHUB_STEP_SUMMARY"
+  grep -Fxq "$1" "$TEST_DIR/log"
+}
+
+PROOF_RESPONSE='{"not_found":["ALPHA"],"unusable":["BETA"],"unexpected":"never-display-this-body"}'
+run_action 0 200
+receipt '{"BETA":"proof-beta"}' '["ALPHA"]'
+report_contains 'Not found (absent or blank): ["ALPHA"]'
+report_contains 'Unusable (rejected by the backend): ["BETA"]'
+if grep -q 'never-display-this-body' "$TEST_DIR/log" "$GITHUB_STEP_SUMMARY"; then
+  echo 'Proof mode displayed the response body' >&2
+  exit 1
+fi
+
+for PROOF_RESPONSE in '{}' 'not-json' '{"unusable":null}' '{"unusable":"BETA"}' \
+  '{"unusable":["BETA",42]}' '{"unusable":["BETA","proof-beta"]}'; do
+  run_action 0 200
+  report_contains 'Unusable (rejected by the backend): []'
+done
+
+export PROOF_SYNC_SECRET_ALPHA=$'  first%line\r\nsecond line\n'
+PROOF_RESPONSE='{"present":["ALPHA","BETA"],"unusable":[]}'
+run_action 0 200
+receipt '{"ALPHA":"  first%line\r\nsecond line\n","BETA":"proof-beta"}' '[]'
+grep -Fxq '::add-mask::  first%25line%0D%0Asecond line%0A' "$TEST_DIR/log"
+report_contains 'Unusable (rejected by the backend): []'
+
+unset PROOF_SYNC_SECRET_ALPHA
+PROOF_RESPONSE='{}'
 run_action 0 503 200
 receipt '{"BETA":"proof-beta"}' '["ALPHA"]' 2
 [[ $(<"$TEST_DIR/delays") == 10 ]]
