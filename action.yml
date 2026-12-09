@@ -5,10 +5,22 @@ branding:
   icon: key
   color: black
 inputs:
+  mode:
+    description: "legacy for org-wide secrets, or proof-secrets-v1 for an approved Proof sync intent."
+    default: legacy
   secrets:
-    description: "One NAME=value per line, up to 10. Values are single-line, up to 8KB each, and masked in the job log."
-    required: true
+    description: "Required in legacy mode. One NAME=value per line, up to 10. Values are single-line, up to 8KB each, and masked in the job log."
+    required: false
+  intent-id:
+    description: "Required in proof-secrets-v1 mode. The Blacksmith-issued sync intent UUID."
+    required: false
+  names:
+    description: "Required in proof-secrets-v1 mode. Comma-separated approved secret names."
+    required: false
 outputs:
+  not_found:
+    description: "JSON array of absent or blank approved names in proof-secrets-v1 mode"
+    value: ${{ steps.set.outputs.not_found }}
   created:
     description: "JSON array of the secret names this run created"
     value: ${{ steps.set.outputs.created }}
@@ -22,8 +34,22 @@ runs:
       shell: bash
       env:
         SECRETS: ${{ inputs.secrets }}
+        SET_SECRETS_MODE: ${{ inputs.mode }}
+        PROOF_SYNC_INTENT_ID: ${{ inputs.intent-id }}
+        PROOF_SYNC_NAMES: ${{ inputs.names }}
       run: |
         set -euo pipefail
+
+        case "$SET_SECRETS_MODE" in
+          proof-secrets-v1)
+            exec bash "$GITHUB_ACTION_PATH/proof-secrets-v1.sh"
+            ;;
+          legacy) ;;
+          *)
+            echo '::error::Unknown set-secrets mode'
+            exit 1
+            ;;
+        esac
 
         # Errors name the line number, never the line: it holds a secret.
         names=()
